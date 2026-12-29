@@ -1,0 +1,173 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Ruff, Pytest, Alembic)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "backend/uv.lock"
+
+      - name: Install backend dependencies
+        run: uv sync --frozen --group dev
+
+      - name: Lint with Ruff
+        run: uv run ruff check app tests scripts alembic
+
+      - name: Syntax check with compileall
+        run: uv run python -m compileall -q app tests scripts alembic
+
+      - name: Check single Alembic migration head
+        run: |
+          HEADS=$(uv run alembic heads | wc -l)
+          echo "Alembic head count: $HEADS"
+          test "$HEADS" -eq 1
+
+      - name: Run unit, API, and security tests
+        env:
+          ENVIRONMENT: testing
+          JWT_SECRET_KEY: ci-only-non-production-secret-key-with-length-32plus
+        run: uv run pytest -v
+
+  backend-postgres:
+    name: Backend Integration (PostgreSQL 16 + pgvector)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: rag_intelligence_test
+          POSTGRES_USER: rag_test
+          POSTGRES_PASSWORD: ci_only_ephemeral_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rag_test -d rag_intelligence_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ENVIRONMENT: testing
+      DATABASE_URL: postgresql+psycopg://rag_test:ci_only_ephemeral_password@127.0.0.1:5432/rag_intelligence_test
+      JWT_SECRET_KEY: ci-only-non-production-secret-key-with-length-32plus
+      RUN_INTEGRATION_TESTS: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "backend/uv.lock"
+
+      - name: Install backend dependencies
+        run: uv sync --frozen --group dev
+
+      - name: Apply Alembic migrations
+        run: uv run alembic upgrade head
+
+      - name: Verify idempotent migration check
+        run: uv run alembic current
+
+      - name: Run PostgreSQL + pgvector integration tests
+        run: uv run pytest -m integration -v
+
+  frontend:
+    name: Frontend (Typecheck, Vitest, Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run Vitest unit & component tests
+        run: npm test
+
+      - name: Build production bundle
+        run: npm run build
+
+  containers:
+    name: Container Config & Build Validation
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    env:
+      POSTGRES_DB: rag_intelligence
+      POSTGRES_USER: rag_user
+      POSTGRES_PASSWORD: ci_only_dummy_postgres_password
+      JWT_SECRET_KEY: ci-only-dummy-jwt-secret-key-minimum-32-characters
+      CORS_ORIGINS: https://app.example.com
+      TRUSTED_HOSTS: app.example.com,localhost,127.0.0.1
+      INSTALL_EMBEDDINGS: "false"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate dev Docker Compose config
+        run: docker compose -f docker-compose.yml config -q
+
+      - name: Validate prod Docker Compose config
+        run: docker compose -f docker-compose.prod.yml config -q
+
+      - name: Build backend image (without pushing)
+        run: |
+          docker build \
+            --build-arg INSTALL_EMBEDDINGS=false \
+            -t rag-intelligence-backend:ci \
+            ./backend
+
+      - name: Build frontend image (without pushing)
+        run: |
+          docker build \
+            -t rag-intelligence-frontend:ci \
+            ./frontend

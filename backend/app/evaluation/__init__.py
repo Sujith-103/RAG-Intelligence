@@ -1,0 +1,66 @@
+"""RAG evaluation framework exports."""
+
+from app.evaluation.aggregation import aggregate_case_results, summarize_values
+from app.evaluation.answer_metrics import (
+    AnswerEvaluator,
+    FaithfulnessJudge,
+    answer_relevance_lexical,
+    citation_correctness,
+    citation_coverage,
+    exact_match,
+    groundedness_lexical,
+    token_f1,
+)
+from app.evaluation.retrieval_metrics import (
+    HitRateAtKMetric,
+    NDCGAtKMetric,
+    PrecisionAtKMetric,
+    RecallAtKMetric,
+    ReciprocalRankMetric,
+    RetrievalEvaluator,
+    hit_rate_at_k,
+    ndcg_at_k,
+    precision_at_k,
+    recall_at_k,
+    reciprocal_rank,
+)
+from app.evaluation.types import (
+    AnswerEvalInput,
+    AnswerMetricsResult,
+    CaseEvaluationResult,
+    EvaluationMetric,
+    MetricSummary,
+    RetrievalEvalInput,
+    RetrievalMetricsResult,
+)
+
+__all__ = [
+    "AnswerEvalInput",
+    "AnswerEvaluator",
+    "AnswerMetricsResult",
+    "CaseEvaluationResult",
+    "EvaluationMetric",
+    "FaithfulnessJudge",
+    "HitRateAtKMetric",
+    "MetricSummary",
+    "NDCGAtKMetric",
+    "PrecisionAtKMetric",
+    "RecallAtKMetric",
+    "ReciprocalRankMetric",
+    "RetrievalEvalInput",
+    "RetrievalEvaluator",
+    "RetrievalMetricsResult",
+    "aggregate_case_results",
+    "answer_relevance_lexical",
+    "citation_correctness",
+    "citation_coverage",
+    "exact_match",
+    "groundedness_lexical",
+    "hit_rate_at_k",
+    "ndcg_at_k",
+    "precision_at_k",
+    "recall_at_k",
+    "reciprocal_rank",
+    "summarize_values",
+    "token_f1",
+]
