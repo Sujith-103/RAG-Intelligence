@@ -1,0 +1,144 @@
+# Production Docker Compose configuration for VPS deployment using:
+#   - External Neon PostgreSQL (with pgvector)
+#   - Groq API (or OpenAI) for cloud LLM generation
+#   - Local BAAI/bge-small-en-v1.5 embeddings (CPU, --workers 1)
+#   - Caddy for automatic HTTPS (Let's Encrypt)
+#
+# Preserves docker-compose.yml (local dev) and docker-compose.prod.yml (self-hosted DB).
+#
+# Usage on VPS (after copying .env.neon.example to .env.neon and filling real values):
+#   docker compose --env-file .env.neon -f docker-compose.neon.yml config -q
+#   docker compose --env-file .env.neon -f docker-compose.neon.yml up -d --build
+
+services:
+  # Explicit one-shot migration using Neon's direct (unpooled) connection URL.
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      args:
+        INSTALL_EMBEDDINGS: "false"
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      ENVIRONMENT: production
+      DEBUG: "false"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY (32+ chars) must be set in .env.neon}
+      DATABASE_URL: ${DATABASE_URL_UNPOOLED:?DATABASE_URL_UNPOOLED (direct Neon URL) must be set in .env.neon}
+      CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS must be set to explicit HTTPS origin(s)}
+      TRUSTED_HOSTS: ${TRUSTED_HOSTS:?TRUSTED_HOSTS must be set to explicit host(s)}
+    networks:
+      - egress
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      args:
+        INSTALL_EMBEDDINGS: ${INSTALL_EMBEDDINGS:-true}
+    restart: unless-stopped
+    environment:
+      ENVIRONMENT: production
+      DEBUG: "false"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ENABLE_API_DOCS: ${ENABLE_API_DOCS:-false}
+      METRICS_ENABLED: ${METRICS_ENABLED:-false}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY (32+ chars) must be set in .env.neon}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL (pooled Neon URL) must be set in .env.neon}
+      DB_CONNECT_TIMEOUT_SECONDS: ${DB_CONNECT_TIMEOUT_SECONDS:-5}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS must be set to explicit HTTPS origin(s)}
+      TRUSTED_HOSTS: ${TRUSTED_HOSTS:?TRUSTED_HOSTS must be set to explicit host(s)}
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-true}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-}
+      MAX_REQUEST_BODY_MB: ${MAX_REQUEST_BODY_MB:-2}
+      UPLOAD_DIR: /app/data/uploads
+      MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-20}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-sentence_transformers}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-384}
+      RETRIEVAL_SIMILARITY_THRESHOLD: ${RETRIEVAL_SIMILARITY_THRESHOLD:-0.45}
+      RERANKER_ENABLED: ${RERANKER_ENABLED:-false}
+      RERANKER_PROVIDER: ${RERANKER_PROVIDER:-none}
+      LLM_PROVIDER: ${LLM_PROVIDER:-groq}
+      LLM_MODEL: ${LLM_MODEL:-llama-3.3-70b-versatile}
+      GROQ_API_KEY: ${GROQ_API_KEY:?GROQ_API_KEY must be set in .env.neon when LLM_PROVIDER=groq}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-2}
+    volumes:
+      - uploads_neon:/app/data/uploads
+      - hf_cache_neon:/home/appuser/.cache/huggingface
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    # internal: frontend nginx -> backend:8000
+    # egress: outbound HTTPS/TLS to Neon PG, Groq API, and Hugging Face model cache
+    networks:
+      - internal
+      - egress
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/live', timeout=3).read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        # Leave empty so SPA talks to same-origin /api/ proxied by nginx to backend:8000.
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - internal
+      - edge
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?APP_DOMAIN (e.g. rag.example.com) must be set in .env.neon}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL must be set in .env.neon for Let's Encrypt}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data_neon:/data
+      - caddy_config_neon:/config
+    depends_on:
+      frontend:
+        condition: service_healthy
+    networks:
+      - edge
+
+networks:
+  internal:
+    internal: true
+  egress:
+  edge:
+
+volumes:
+  uploads_neon:
+    name: rag-intelligence-uploads-neon
+  hf_cache_neon:
+    name: rag-intelligence-hf-cache-neon
+  caddy_data_neon:
+    name: rag-intelligence-caddy-data-neon
+  caddy_config_neon:
+    name: rag-intelligence-caddy-config-neon

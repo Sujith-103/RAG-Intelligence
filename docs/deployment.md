@@ -120,3 +120,42 @@ Store production `.env` values in a password manager or encrypted secrets store 
 - **413 Payload too large:** Ensure `MAX_UPLOAD_SIZE_MB` (backend), `client_max_body_size` (`frontend/nginx.conf`), and `max_size` (`docker/Caddyfile`) all accommodate the file plus multipart overhead.
 - **SSE streaming appears buffered:** Confirm `proxy_buffering off;` in `frontend/nginx.conf` and `flush_interval -1` in `docker/Caddyfile`.
 - **Slow first upload/search:** First run downloads `BAAI/bge-small-en-v1.5` into the `hf_cache` volume; subsequent restarts reuse the cache.
+
+## 8. VPS Deployment with External Neon PostgreSQL + Groq + Caddy HTTPS
+
+Use **`docker-compose.neon.yml`** with **`.env.neon.example`** when reusing an external Neon PostgreSQL (+ `pgvector`) database and Groq cloud LLM on a VPS (recommended: 2 vCPU, **4 GB RAM**, Ubuntu 24.04 LTS, open TCP ports `22`, `80`, `443`).
+
+Unlike `docker-compose.prod.yml` (which isolates `backend` on an `internal`-only network with a local `db` container), `docker-compose.neon.yml`:
+- Runs **no** local Postgres container (uses Neon's direct URL for one-shot `migrate` and pooled URL for `backend`).
+- Attaches `migrate` and `backend` to an `egress` network so outbound TLS reaches Neon (`5432`), Groq (`api.groq.com`), and Hugging Face (`huggingface.co` on first model load).
+- Terminates automatic Let's Encrypt HTTPS via Caddy (`APP_DOMAIN`, `ACME_EMAIL`) and proxies SSE streaming without buffering.
+
+### VPS Quickstart Commands
+
+```bash
+# 1. Clone repo on the VPS
+git clone https://github.com/Sujith-103/RAG-Intelligence.git
+cd RAG-Intelligence
+
+# 2. Configure production secrets (never commit .env.neon)
+cp .env.neon.example .env.neon
+nano .env.neon
+
+# 3. Verify your Groq model ID is currently active
+curl -sS https://api.groq.com/openai/v1/models \
+  -H "Authorization: Bearer $(grep '^GROQ_API_KEY=' .env.neon | cut -d= -f2-)" | grep '"id"'
+
+# 4. Validate Compose config & launch
+docker compose --env-file .env.neon -f docker-compose.neon.yml config -q
+docker compose --env-file .env.neon -f docker-compose.neon.yml up -d --build
+
+# 5. Verify health & logs
+docker compose --env-file .env.neon -f docker-compose.neon.yml ps
+curl -sS https://YOUR_DOMAIN/api/v1/health/live
+curl -sS https://YOUR_DOMAIN/api/v1/health/ready
+```
+
+### Operational Notes
+- **Back up uploaded files:** Neon backs up database rows & vectors automatically; back up the `rag-intelligence-uploads-neon` Docker volume regularly.
+- **First document upload/search:** Warms `BAAI/bge-small-en-v1.5` into `rag-intelligence-hf-cache-neon` once; subsequent restarts reuse the cache.
+- **Updating later:** `git pull && docker compose --env-file .env.neon -f docker-compose.neon.yml up -d --build`.
